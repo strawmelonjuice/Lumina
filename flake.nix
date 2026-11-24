@@ -32,6 +32,18 @@
         cp ${oatCss} $out/oat.min.css
         echo "${oatVersion}" > $out/.rev
       '';
+
+      gleamLockSrc = pkgs.lib.fileset.toSource {
+        root = ./.;
+        fileset = pkgs.lib.fileset.fileFilter (
+          file: file.name == "gleam.toml" || file.name == "manifest.toml"
+        ) ./.;
+      };
+      subPackages = [
+        "backend"
+        "web/initialiser"
+        "messages"
+      ];
       dependencies = {
         gleam = pkgs.gleam
         # gleam-local
@@ -41,7 +53,6 @@
         rebar3 = pkgs.beam29Packages.rebar3;
         elp = pkgs.erlang-language-platform;
         clang = pkgs.clang;
-        deno = pkgs.deno;
         esbuild = pkgs.esbuild;
         watchexec = pkgs.watchexec;
         postgres = pkgs.postgresql_18;
@@ -50,16 +61,15 @@
         just = pkgs.just;
 
         libs = pkgs.stdenv.mkDerivation {
-          pname = "lumina-deps";
+          pname = "lumina-gleam-deps";
           version = "1.0";
-          src = ./.;
+          src = gleamLockSrc;
 
           dontFixup = true;
           nativeBuildInputs = [
             deps.gleam
             deps.erlang
             deps.rebar3
-            deps.deno
             pkgs.cacert
             pkgs.git
             pkgs.nukeReferences
@@ -67,31 +77,24 @@
 
           buildPhase = ''
             export HOME=$(mktemp -d)
-            export DENO_DIR=$(mktemp -d)
 
-
-            # 1. Pre-fetch Gleam packages
-            (cd ./lumina/web/initialiser && gleam deps download)
-            (cd ./lumina/backend && gleam deps download)
-
-            # Pre-fetch deno packages
-            ${deps.deno}/bin/deno cache --node-modules-dir=auto npm:minifier || true
-            mkdir -p $out/deno-cache
-            cp -r "$DENO_DIR"/* $out/deno-cache/
+            ${pkgs.lib.concatMapStringsSep "\n" (pkg: ''
+                (cd "./lumina/${pkg}" && gleam deps download)
+              '') subPackages}
           '';
 
           installPhase = ''
-            mkdir -p $out/spa $out/backend
-            cp -r ./lumina/web/initialiser/build/packages $out/spa/packages
-            cp -r ./lumina/backend/build/packages $out/backend/packages
-            find $out -type f -exec nuke-refs {} +
+              ${pkgs.lib.concatMapStringsSep "\n" (pkg: ''
+                  mkdir -p "$out/${pkg}"
+                  cp -r "./lumina/${pkg}/build/packages" "$out/${pkg}/packages"
+                '') subPackages}
+                find "$out" -type f -exec nuke-refs {} +
           '';
 
           outputHashMode = "recursive";
           outputHashAlgo = "sha256";
-          outputHash = "sha256-T3Q57E/KK02hUY3JVWWKn4jyS++HgqBYQtVc5YcC8zQ=";
+          outputHash = "sha256-mmsuzZShGU6y/b6aWVAkMWRTWiLpGmtUXjN6cfAGOGw=";
         };
-
       };
       deps = dependencies;
 
@@ -129,7 +132,9 @@
           cat ./lumina/backend/priv/static/lumina-extended.css >> "./lumina/backend/priv/lumina.css"
 
           # Minify the css bundle
-          ${deps.deno}/bin/deno x minifier lumina/backend/priv/lumina.css --output lumina/backend/priv/lumina.min.css
+          ${deps.esbuild}/bin/esbuild lumina/backend/priv/lumina.css \
+            --loader:.css=css --minify \
+            --outfile=lumina/backend/priv/lumina.min.css
 
           # Also copy over other files, such as licence file.
           cp ./LICENCE ./lumina/backend/priv/licence
@@ -179,7 +184,6 @@
           rebar3
           elp
           clang
-          deno
           watchexec
           postgres
           dbmate
@@ -219,26 +223,22 @@
         buildPhase = ''
           runHook preBuild
 
-
           export HOME=$(mktemp -d)
-          export DENO_DIR=$(mktemp -d)
-          cp -r ${dependencies.libs}/deno-cache/* "$DENO_DIR/" || true
-          chmod -R +w "$DENO_DIR"
 
           # Restore pre-fetched Gleam dependencies
           mkdir -p ./lumina/web/initialiser/build ./lumina/backend/build
-          cp -r ${dependencies.libs}/spa/packages ./lumina/web/initialiser/build/packages
-          cp -r ${dependencies.libs}/backend/packages ./lumina/backend/build/packages
-          chmod -R +w ./lumina/web/initialiser/build/packages ./lumina/backend/build/packages
-
-
+          ${pkgs.lib.concatMapStringsSep "\n" (pkg: ''
+            mkdir -p "./lumina/${pkg}/build"
+            cp -r "${dependencies.libs}/${pkg}/packages" "./lumina/${pkg}/build/packages"
+            chmod -R +w "./lumina/${pkg}/build/packages"
+          '') subPackages}
 
           ${scripts.prepare-build}/bin/prepare-build
 
           (cd ./lumina/backend/ && gleam export erlang-shipment)
 
           runHook postBuild
-                    	'';
+        '';
         version = "1.0";
         src = ./.;
         installPhase = ''
