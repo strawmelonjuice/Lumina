@@ -1,4 +1,4 @@
-//// **Lumina >**
+//// **Lumina > Protocol >**
 //// # Message en/decoding and packaging
 ////
 //// Holds tools and definition for Lumina's `Polite Protocol` messages and its binary format.

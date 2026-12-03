@@ -29,6 +29,7 @@ import gleam/pair
 import gleam/result
 import gleam/string
 import gleam/uri
+import lumina_messages/did
 import lumina_server/config
 import lumina_server/data
 import lumina_server/data/sql
@@ -544,8 +545,8 @@ fn update(model: Model, message: Message) -> #(Model, effect.Effect(Message)) {
           ..model,
           did: Some(#(
             pubkey,
-            data.pk_ldid_encode(pubkey:),
-            data.pk_ldid_key_encode(pubkey:),
+            did.pk_ldid_encode(pubkey:),
+            did.pk_ldid_key_encode(pubkey:),
           )),
         ),
         effect.none(),
