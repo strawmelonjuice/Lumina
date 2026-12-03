@@ -196,24 +196,32 @@
         ]);
     in
     {
-      devShells.default = pkgs.mkShell {
+      devShells.${system}.default = pkgs.mkShell {
         inherit buildInputs;
 
         shellHook = ''
-          mkdir -p ./vendor/oat
-          cp -r ${oatVendorDir} ./vendor/oat
+          install -Dm644 ${oatVendorDir}/oat.min.css ./vendor/oat/oat.min.css
+          install -Dm644 ${oatVendorDir}/oat.min.js ./vendor/oat/oat.min.js
+          install -Dm644 ${oatVendorDir}/.rev ./vendor/oat/.rev
 
           export LUMINA_DEBUG='1'
-          echo "Use just to run these recipes."
-          if [ ! -d "$PGDATA" ]; then
-              export PGDATA="$(pwd)/lumina/backend/build/data/data/.postgres"
-              export PGHOST="/tmp"
-              export LOG_PATH="$PGDATA/server.log"
-              initdb --auth=trust -U postgres
-              echo "listen_addresses = '127.0.0.1'" >> "$PGDATA/postgresql.conf"
-              echo "port = 5432" >> "$PGDATA/postgresql.conf"
-              echo "unix_socket_directories = '$PGHOST'" >> "$PGDATA/postgresql.conf"
+          export PGDATA="$(pwd)/lumina/backend/build/data/data/.postgres"
+          export PGHOST="/tmp"
+          export LOG_PATH="$PGDATA/server.log"
+
+          if [ ! -s "$PGDATA/PG_VERSION" ]; then
+            mkdir -p "$(dirname "$PGDATA")"
+            if initdb -D "$PGDATA" --auth=trust -U postgres; then
+              cat >> "$PGDATA/postgresql.conf" <<EOF
+          listen_addresses = '127.0.0.1'
+          port = 5432
+          unix_socket_directories = '$PGHOST'
+          EOF
+            else
+              echo "Could not initialise Lumina's dev database at $PGDATA." >&2
+            fi
           fi
+          echo "Use just to run these recipes."
         '';
       };
       packages.x86_64-linux.lumina-server = pkgs.stdenv.mkDerivation {
