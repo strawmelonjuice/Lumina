@@ -24,7 +24,6 @@ import envoy
 import gleam/bit_array
 import gleam/bool
 import gleam/crypto
-import gleam/erlang/charlist
 import gleam/erlang/process.{type Timer}
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
@@ -33,6 +32,7 @@ import gleam/pair
 import gleam/result
 import gleam/string
 import group_registry
+import lumina_messages/did
 import lumina_server/async_crypto
 import lumina_server/config
 import lumina_server/data/sql
@@ -259,8 +259,8 @@ pub fn manager(
                     <> username
                     <> " exists.",
                   [
-                    witness.string("did:key", pk_ldid_key_encode(id)),
-                    witness.string("did:lumina", pk_ldid_encode(id)),
+                    witness.string("did:key", did.pk_ldid_key_encode(id)),
+                    witness.string("did:lumina", did.pk_ldid_encode(id)),
                     witness.string("debug password", password),
                   ],
                 )
@@ -281,11 +281,11 @@ pub fn manager(
                     [
                       witness.string(
                         "did:key",
-                        pk_ldid_key_encode(created.1.public_key),
+                        did.pk_ldid_key_encode(created.1.public_key),
                       ),
                       witness.string(
                         "did:lumina",
-                        pk_ldid_encode(created.1.public_key),
+                        did.pk_ldid_encode(created.1.public_key),
                       ),
                       witness.string("debug password", password),
                     ],
@@ -311,8 +311,8 @@ pub fn manager(
                     <> username
                     <> " exists.",
                   [
-                    witness.string("did:key", pk_ldid_key_encode(id)),
-                    witness.string("did:lumina", pk_ldid_encode(id)),
+                    witness.string("did:key", did.pk_ldid_key_encode(id)),
+                    witness.string("did:lumina", did.pk_ldid_encode(id)),
                     witness.string("debug password", password),
                   ],
                 )
@@ -333,11 +333,11 @@ pub fn manager(
                     [
                       witness.string(
                         "did:key",
-                        pk_ldid_key_encode(created.1.public_key),
+                        did.pk_ldid_key_encode(created.1.public_key),
                       ),
                       witness.string(
                         "did:lumina",
-                        pk_ldid_encode(created.1.public_key),
+                        did.pk_ldid_encode(created.1.public_key),
                       ),
                       witness.string("debug password", password),
                     ],
@@ -474,71 +474,6 @@ pub fn db_child(pool_name: process.Name(pog.Message)) {
 
 // Users ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-/// Encodes a public key into a `did:lumina: ...` DID, allowing it to be a unique identifyer over the larger federated
-/// Lumina network.
-pub fn pk_ldid_encode(pubkey pk: BitArray) -> String {
-  "did:lumina:" <> bit_array.base64_url_encode(pk, False)
-}
-
-pub fn pk_ldid_key_encode(pubkey pk: BitArray) -> String {
-  let encoded =
-    bit_array.concat([<<0xed01:16>>, pk])
-    |> base58_encode
-  "did:key:z" <> encoded
-}
-
-const did_key_prefix_ed25519 = <<0xed01:16>>
-
-pub type DidDecodeError {
-  ///Unsupported did type. Currently supported are `did:lumina` or `did:key`, both are based on ed25519.
-  DidUnsupported
-  DidInvalidBase64
-  DidKeyInvalidBase58
-  DidKeyUnknownPrefix
-}
-
-/// Decodes a `did:lumina: ...` DID to the public key used to create it.
-/// Though `did:key` is also supported for decoding, encoding needs to be done with a different function.
-/// `did:lumina:` is a laxer implementation of the same key, so even though two strings may not match, they may be the
-/// same DID upon closer inspection.
-pub fn pk_ldid_decode(
-  lumina_did ldid: String,
-) -> Result(BitArray, DidDecodeError) {
-  case ldid {
-    "did:lumina:" <> base64_url -> {
-      bit_array.base64_url_decode(base64_url)
-      |> result.replace_error(DidInvalidBase64)
-    }
-    "did:key:z" <> base58btcmulticodec -> {
-      use bits <- result.try(
-        result.try_recover(
-          result.replace_error(
-            base58_decode(base58btcmulticodec),
-            DidKeyInvalidBase58,
-          ),
-          fn(original_error) {
-            bit_array.base64_url_decode(base58btcmulticodec)
-            |> result.replace_error(original_error)
-          },
-        ),
-      )
-      let slicing = case bits {
-        <<prefix:size(16), others:bits>>
-          if <<prefix:16>> == did_key_prefix_ed25519
-        -> {
-          others
-          |> Ok
-        }
-        _ -> Error(DidKeyUnknownPrefix)
-      }
-      use sliced <- result.try(slicing)
-      Ok(sliced)
-    }
-    "did:key:" <> _ -> Error(DidKeyUnknownPrefix)
-    _ -> Error(DidUnsupported)
-  }
-}
-
 // User sessions ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 pub type UserSessionAuthError {
   UserSessionAuthNotExists
@@ -585,8 +520,8 @@ pub fn user_session_authorise(
         Error(_) -> Error(UserSessionAuthDBError)
       }
     }
-    "did:lumina:" <> _, _ ->
-      pk_ldid_decode(identifyer)
+    "did:lumina:" <> _, _ | "did:key:" <> _, _ ->
+      did.pk_ldid_decode(identifyer)
       |> result.replace_error(UserSessionAuthHasIncorrectDid)
 
     username, _ -> {
@@ -653,7 +588,7 @@ pub fn user_register_and_authorise(
 ) -> Result(UserSession, UserRegistrationError) {
   let conn = pog.named_connection(postgres_pool_name)
   let revival_key = random_string(80)
-  let new_user_keypair = async_crypto.generate_keypair()
+  let new_user_keypair = async_crypto.generate_identity_keypair()
   let usersession_key = <<revival_key:utf8>>
 
   use session_uuid <- result.try(
@@ -721,29 +656,6 @@ pub fn random_string(length: Int) -> String {
   |> string.slice(0, length)
 }
 
-pub fn base58_encode(bits: BitArray) -> String {
-  let out = charlist.to_string(erl_base58_encode(bits))
-
-  assert base58_decode(out) == Ok(bits)
-    as "The base58 produced should decode back to the same bits."
-  out
-}
-
-pub fn base58_decode(from: String) -> Result(BitArray, Nil) {
-  let chars = charlist.from_string(from)
-  use <- bool.guard(!erl_base58_check(chars), Error(Nil))
-  erl_base58_decode(chars) |> Ok
-}
-
-@external(erlang, "base58", "binary_to_base58")
-fn erl_base58_encode(from: BitArray) -> charlist.Charlist
-
-@external(erlang, "base58", "base58_to_binary")
-fn erl_base58_decode(from: charlist.Charlist) -> BitArray
-
-@external(erlang, "base58", "check_base58")
-fn erl_base58_check(from: charlist.Charlist) -> Bool
-
 @external(erlang, "filename", "absname_join")
 fn absname_join(dir: String, file: String) -> String
 
@@ -767,7 +679,7 @@ fn exec_insert_user(
   username username: String,
   password password: String,
 ) {
-  let keypair = async_crypto.generate_keypair()
+  let keypair = async_crypto.generate_identity_keypair()
   use password <- result.try(
     password
     |> user_password_hash_gen

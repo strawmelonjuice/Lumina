@@ -25,6 +25,7 @@ import gleam/json
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
+import lumina_messages/did
 import lumina_server/data
 import lumina_server/server/components/shared.{
   type ComponentInitialisation, type ControlledInput, type GlobalMessage,
@@ -135,7 +136,7 @@ fn update(model: Model, message: Message) -> #(Model, effect.Effect(Message)) {
         server_component.emit(
           "update",
           json.object([
-            #("user_did", json.string(data.pk_ldid_encode(user_id))),
+            #("user_did", json.string(did.pk_ldid_encode(user_id))),
             #("user_name", json.string(username)),
             #("user_email", case email {
               Some(email) -> json.string(email)
