@@ -1,7 +1,9 @@
 //// **Lumina > Backend >**
 //// # Asynchronous cryptography
 ////
-//// Expands what gleam_crypto does with synchronous keys, by adding ed25519 to use for asynchronous signage.
+//// Expands what gleam_crypto does with synchronous keys, by adding SLH-DSA-SHA2-256s and ed25519 signature
+//// functionality.
+//// ed25519 was the initial pivot, but is now only kept for reference.
 ////
 //// This is used to verify an action was actually taken by a certain user.
 
@@ -52,6 +54,28 @@ fn erl_sign(message: BitArray, private_key: BitArray) -> BitArray
 
 @external(erlang, "lumina_async_crypto_ffi", "verify")
 fn erl_verify(
+  message: BitArray,
+  signature: BitArray,
+  public_key: BitArray,
+) -> Bool
+
+/// Generate a new server-managed identity key.
+pub fn generate_identity_keypair() -> KeyPair {
+  let #(public_key, private_key) = erl_generate_identity_keypair()
+  KeyPair(public_key:, private_key:)
+}
+
+@external(erlang, "lumina_async_crypto_ffi", "generate_slh_dsa_sha2_256s")
+fn erl_generate_identity_keypair() -> #(BitArray, BitArray)
+
+@external(erlang, "lumina_async_crypto_ffi", "sign_slh_dsa_sha2_256s")
+pub fn sign_slh_dsa_sha2_256s(
+  message: BitArray,
+  private_key: BitArray,
+) -> BitArray
+
+@external(erlang, "lumina_async_crypto_ffi", "verify_slh_dsa_sha2_256s")
+pub fn verify_slh_dsa_sha2_256s(
   message: BitArray,
   signature: BitArray,
   public_key: BitArray,
