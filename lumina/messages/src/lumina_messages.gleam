@@ -280,10 +280,18 @@ pub fn from_bits(payload: BitArray) -> Result(PoliteMessage, Error) {
           |> result.replace_error(InvalidMessage)
           |> result.try(string_to_user_alias),
         )
+        use _ <- result.try(case displayname_len <= 65_000 {
+          True -> Ok(Nil)
+          False -> Error(DisplayNameTooLong)
+        })
         use displayname <- result.try(
           bit_array.to_string(displayname)
           |> result.replace_error(InvalidMessage),
         )
+        use _ <- result.try(case string.length(displayname) <= 400 {
+          True -> Ok(Nil)
+          False -> Error(DisplayNameTooLong)
+        })
 
         Ok(AnnounceMe(instance:, alias:, displayname:, creation:))
       }
@@ -321,11 +329,15 @@ pub fn to_bits(message message: PoliteMessage) -> Result(BitArray, Error) {
     }
     Dissolve -> Ok(<<0x00, 0x02>>)
     AnnounceMe(instance:, alias:, displayname:, creation:) -> {
-      case displayname |> string.length() <= 400 {
+      let displayname_bits = <<displayname:utf8>>
+      case
+        string.length(displayname) <= 400
+        && bit_array.byte_size(displayname_bits) <= 65_000
+      {
         True -> {
           let instance = <<instance.name:utf8>>
           let alias = <<alias.username:utf8>>
-          let displayname = <<displayname:utf8>>
+          let displayname = displayname_bits
           <<
             0x00,
             0x03,
