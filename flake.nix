@@ -48,6 +48,7 @@
         gleam = pkgs.gleam
         # gleam-local
         ;
+        node = pkgs.nodejs_27;
         curl = pkgs.curl;
         erlang = pkgs.beam29Packages.erlang;
         rebar3 = pkgs.beam29Packages.rebar3;
@@ -79,16 +80,16 @@
             export HOME=$(mktemp -d)
 
             ${pkgs.lib.concatMapStringsSep "\n" (pkg: ''
-                (cd "./lumina/${pkg}" && gleam deps download)
-              '') subPackages}
+              (cd "./lumina/${pkg}" && gleam deps download)
+            '') subPackages}
           '';
 
           installPhase = ''
-              ${pkgs.lib.concatMapStringsSep "\n" (pkg: ''
-                  mkdir -p "$out/${pkg}"
-                  cp -r "./lumina/${pkg}/build/packages" "$out/${pkg}/packages"
-                '') subPackages}
-                find "$out" -type f -exec nuke-refs {} +
+            ${pkgs.lib.concatMapStringsSep "\n" (pkg: ''
+              mkdir -p "$out/${pkg}"
+              cp -r "./lumina/${pkg}/build/packages" "$out/${pkg}/packages"
+            '') subPackages}
+              find "$out" -type f -exec nuke-refs {} +
           '';
 
           outputHashMode = "recursive";
@@ -138,17 +139,30 @@
 
           # Also copy over other files, such as licence file.
           cp ./LICENCE ./lumina/backend/priv/licence
-          ${deps.just}/bin/just embed-docs
+          ${scripts.embed-docs}/bin/embed-docs
         '';
 
         run = pkgs.writeShellScriptBin "run" ''
           set -euo pipefail
           ${scripts.prepare-build}/bin/prepare-build
-
-          (cd ./lumina/backend/ && gleam run)
-        '';
+          (cd ./lumina/backend/ && gleam run)'';
         into-shipment = pkgs.writeShellScriptBin "into-shipment" ''
           set -euo pipefail
+        '';
+        build-docs = pkgs.writeShellScriptBin "build-docs" "set -euo pipefail\n(cd ./tooling/doccollect/ && gleam run)";
+        wisp-deploy-docs = pkgs.writeShellScriptBin "wisp-deploy-docs" ''
+          set -euo pipefail
+          rm -fr ./docs/target/documentation-wisp && \
+          ${scripts.build-docs}/bin/build-docs && \
+          cp -r ./docs/target/documentation ./docs/target/documentation-wisp && \
+          find "./docs/target/documentation-wisp/" -name "*.html" -type f -exec sed -i 's,"/documentation,"https://sites.wisp.place/did:plc:jgtfsmv25thfs4zmydtbccnn/lumina-documentation,g' {} \;
+          ${deps.node}/bin/npx wispctl deploy did:plc:jgtfsmv25thfs4zmydtbccnn --path ./docs/target/documentation-wisp/ --site lumina-documentation && \
+          rm -fr ./docs/target/documentation-wisp'';
+        embed-docs = pkgs.writeShellScriptBin "embed-docs" ''
+          set -euo pipefail
+          @[ ! -d "./docs/target/documentation" ] && ${scripts.build-docs}/bin/build-docs || echo "Documentation was generated before, run the build-docs script to regenerate."
+          rm -fr ./lumina/backend/priv/static/documentation
+          cp -r ./docs/target/documentation ./lumina/backend/priv/static/documentation
         '';
       };
 
@@ -176,8 +190,17 @@
           find . -name gleam -type f -executable -exec cp {} $out/bin/gleam \;
         '';
       };
-      buildInputs =
-        (with dependencies; [
+      prefixedScripts = pkgs.runCommand "prefixed-scripts" { } ''
+        mkdir -p $out/bin
+        ${pkgs.lib.concatStringsSep "\n" (
+          pkgs.lib.mapAttrsToList (name: pkg: ''
+            ln -s "${pkg}/bin/${name}" "$out/bin/lumina-dev:${name}"
+          '') scripts
+        )}
+      '';
+      buildInputs = (
+        with dependencies;
+        [
           gleam
           curl
           erlang
@@ -187,13 +210,12 @@
           watchexec
           postgres
           dbmate
+          node
           just
-        ])
-        ++ (with scripts; [
-          prepare-build
-          run
-          into-shipment
-        ]);
+
+          prefixedScripts
+        ]
+      );
     in
     {
       devShells.${system}.default = pkgs.mkShell {
