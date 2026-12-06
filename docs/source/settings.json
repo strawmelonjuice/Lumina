@@ -1,1 +1,7 @@
-{"gleam_packages":{"instance":["../../lumina/backend/","lumina_server"]}}
+{
+	"gleam_packages": {
+		"instance": ["/lumina/backend/", "lumina_server"],
+		"web client": ["/lumina/web/initialiser/", "lumina_spa"],
+		"protocol": ["/lumina/messages", "lumina_messages"]
+	}
+}

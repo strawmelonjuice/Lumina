@@ -1,0 +1,13 @@
+[data-sidebar-layout] { display: grid; grid-template-columns: minmax(12rem, 18rem) 1fr; min-height: 100vh; }
+[data-topnav] { grid-column: 1 / -1; padding: 1rem; border-bottom: 1px solid currentColor; }
+[data-sidebar] { padding: 1rem; border-right: 1px solid currentColor; }
+[data-sidebar-layout] main { padding: 1.5rem; min-width: 0; }
+@media (max-width: 40rem) { [data-sidebar-layout] { display: block; } [data-sidebar] { border-right: 0; border-bottom: 1px solid currentColor; } }
+
+/* Override Gleam's original full-page reference layout inside our shell. */
+[data-sidebar-layout] main.content { margin: 0; width: auto; max-width: none; padding: 1.5rem; }
+[data-sidebar-layout] .module-name, [data-sidebar-layout] .icon-gleam-chasse, [data-sidebar-layout] .icon-gleam-chasse-2 { display: none; }
+[data-reference-content] { min-width: 0; }
+
+/* Put horizontal inset on the pre, not on the first line of inline code. */
+[data-sidebar-layout] main pre > code { padding-inline: 0; }

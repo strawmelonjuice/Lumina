@@ -1,0 +1,7 @@
+# Instances
+
+Lumina instances are somewhat between a simple repeater and a full node. An instance has it's own identity, but uses
+this only for infrastructural messages. While the [client](/documentation/development/web_client/index.html) is a full
+node, but less well-connected and less capable of keeping archive.
+
+More of the roles of an instance are to be documented here.

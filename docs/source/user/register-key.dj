@@ -1,0 +1,14 @@
+---
+{"title":"Signing up from an existing keypair"}
+---
+# Signing up from an existing keypair
+
+**Advanced:** This is mainly intended for advanced users.
+
+A Lumina account is built on an [Ed25519 keypair](https://ed25519.cr.yp.to/). The public key identifies the account; the private key signs messages that other instances can verify using the public key. Keep your private key secret.
+
+Normally the instance generates the keypair, providing the easiest experience while requiring you to trust that instance. You might instead use a keypair generated elsewhere:
+
+- **Imported keypair:** You already have a keypair, including when migrating an account. Migrating this way currently means losing data.
+- **Local or external keypair:** A high-profile account may want to sign actions on a trusted device to reduce the risk of forgery or compromise.
+- **External keypair:** You may prefer to use keys on a device you control, for example a YubiKey for signing. Consider authorising a second key too, since a YubiKey can be lost.
