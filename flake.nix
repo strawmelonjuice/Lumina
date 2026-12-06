@@ -160,7 +160,7 @@
           rm -fr ./docs/target/documentation-wisp'';
         embed-docs = pkgs.writeShellScriptBin "embed-docs" ''
           set -euo pipefail
-          @[ ! -d "./docs/target/documentation" ] && ${scripts.build-docs}/bin/build-docs || echo "Documentation was generated before, run the build-docs script to regenerate."
+          [ ! -d "./docs/target/documentation" ] && ${scripts.build-docs}/bin/build-docs || echo "Documentation was generated before, run the build-docs script to regenerate."
           rm -fr ./lumina/backend/priv/static/documentation
           cp -r ./docs/target/documentation ./lumina/backend/priv/static/documentation
         '';
