@@ -11,6 +11,7 @@ lumina/web/initialiser/prelude.mts
 lumina/web/initialiser/src/gleam.mts
 lumina/web/initialiser/src/gleam.mjs
 dist
+docs/target
 
 docgentemp
 .direnv/
