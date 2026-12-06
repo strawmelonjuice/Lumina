@@ -145,31 +145,42 @@ pub fn main() -> Nil {
           |> string.replace(target, from)
           |> string.replace(repo_root <> "/", ""),
         )
-        Error(_) -> #(
-          {
-            let component_page_djot =
-              path
-              |> string.replace(out_dir, src_dir)
-              |> string.replace(
-                component <> "/index.html",
-                "/component/" <> component <> ".dj",
-              )
-
-            let assert Ok(src) = simplifile.read(component_page_djot)
-              as {
-                "Couldn't read component page file at " <> component_page_djot
-              }
-            "<main class=\"content\">" <> src |> jot.to_html <> "</main>"
-          },
+        Error(_) ->
           case href {
-            "index.html" -> package.1
-            _ -> component <> " / " <> string.drop_end(href, 5)
-          },
-          "Source html: "
-            <> path
-          |> string.replace(target, from)
-          |> string.replace(repo_root <> "/", ""),
-        )
+            "index.html" -> {
+              let component_page_djot =
+                path
+                |> string.replace(out_dir, src_dir)
+                |> string.replace(
+                  component <> "/index.html",
+                  "/component/" <> component <> ".dj",
+                )
+              #(
+                {
+                  let assert Ok(src) = simplifile.read(component_page_djot)
+                    as {
+                      "Couldn't read component page file at "
+                      <> component_page_djot
+                    }
+                  "<main class=\"content\">" <> src |> jot.to_html <> "</main>"
+                },
+                component
+                  |> string.capitalise
+                  |> string.replace("_", " "),
+                "Djot parsed from: "
+                  <> component_page_djot |> string.replace(repo_root <> "/", ""),
+              )
+            }
+
+            _ -> #(
+              source,
+              component <> " / " <> string.drop_end(href, 5),
+              "Source html: "
+                <> path
+              |> string.replace(target, from)
+              |> string.replace(repo_root <> "/", ""),
+            )
+          }
       }
       let assert Ok(rendered) =
         reference(
