@@ -79,6 +79,11 @@ pub fn main() -> Nil {
     <> "\n"
     <> layout
   let assert Ok(Nil) = simplifile.write(out_dir <> "/docs.css", css)
+  let assert Ok(Nil) =
+    simplifile.copy_file(
+      repo_root <> "/vendor/oat/oat.min.js",
+      out_dir <> "/oat.min.js",
+    )
   let modules =
     list.flat_map(sections, fn(section) {
       let doc_html_path = build_dir <> "/" <> section <> "/index.html"
@@ -544,98 +549,117 @@ fn page(
           attribute.rel("stylesheet"),
           attribute.href("/documentation/docs.css"),
         ]),
+        html.script(
+          [
+            attribute.attribute("defer", ""),
+            attribute.src("/documentation/oat.min.js"),
+          ],
+          "",
+        ),
       ]),
-      html.body([], [
-        html.div([attribute.data("sidebar-layout", "")], [
-          html.nav([attribute.data("topnav", "")], [
-            html.a([attribute.href("/documentation")], [
-              element.text("Lumina · Documentation"),
-            ]),
-          ]),
-          html.aside([attribute.data("sidebar", "")], [
-            html.header([], [element.text("Documentation")]),
-            html.nav([attribute.attribute("aria-label", "Documentation")], [
-              html.details(
-                case active == "user" {
-                  True -> [attribute.attribute("open", "")]
-                  False -> []
-                },
-                [
-                  html.summary([], [element.text("Using Lumina")]),
-                  doc_links(docs:, section: "user"),
-                ],
-              ),
-              html.details(
-                case active == "development" {
-                  True -> [attribute.attribute("open", "")]
-                  False -> []
-                },
-                [
-                  html.summary([], [element.text("Developing Lumina")]),
-                  html.ul(
-                    [],
-                    list.map(sections, fn(section) {
-                      html.li([], [
-                        html.a(
-                          [
-                            attribute.href(
-                              "/documentation/development/"
-                              <> section
-                              <> "/index.html",
-                            ),
-                          ],
-                          [
-                            element.text(
-                              section
-                              |> string.capitalise
-                              |> string.replace("_", " "),
-                            ),
-                          ],
-                        ),
-                      ])
-                    }),
-                  ),
-                  doc_links(docs:, section: "development"),
-                  html.p([], [element.text("Code")]),
-                  html.ul(
-                    [],
-                    list.map(modules, fn(module) {
-                      html.li([], [
-                        html.a(
-                          [
-                            attribute.href(
-                              "/documentation/development/"
-                              <> module.component
-                              <> "/"
-                              <> module.href,
-                            ),
-                          ],
-                          [element.text(module.label)],
-                        ),
-                      ])
-                    }),
-                  ),
-                ],
-              ),
-            ]),
-          ]),
-          element.unsafe_raw_html(
-            "",
-            "div",
-            [attribute.data("reference-content", "")],
-            main
-              <> html.p(
-              [
-                attribute.styles([
-                  #("color", "var(--muted)"),
-                  #("font-size", "0.9em"),
-                ]),
-              ],
-              [element.text(source_file)],
-            )
-            |> element.to_string(),
+      html.body([attribute.data("sidebar-layout", "")], [
+        html.header([attribute.data("topnav", "")], [
+          html.button(
+            [
+              attribute.class("outline p-3"),
+              attribute.styles([
+                #("padding", "var(--space-1)"),
+                #("margin-inline", "var(--space-2)"),
+              ]),
+              attribute.aria_label("Toggle menu"),
+              attribute.data("sidebar-toggle", ""),
+            ],
+            [html.text("☰")],
           ),
+          html.a([attribute.href("/documentation")], [
+            element.text("Lumina · Documentation"),
+          ]),
         ]),
+        html.aside([attribute.data("sidebar", "")], [
+          html.header([], [element.text("Documentation")]),
+          html.nav([attribute.attribute("aria-label", "Documentation")], [
+            html.details(
+              case active == "user" {
+                True -> [attribute.attribute("open", "")]
+                False -> []
+              },
+              [
+                html.summary([], [element.text("Using Lumina")]),
+                doc_links(docs:, section: "user"),
+              ],
+            ),
+            html.details(
+              case active == "development" {
+                True -> [attribute.attribute("open", "")]
+                False -> []
+              },
+              [
+                html.summary([], [element.text("Developing Lumina")]),
+                html.ul(
+                  [],
+                  list.map(sections, fn(section) {
+                    html.li([], [
+                      html.a(
+                        [
+                          attribute.href(
+                            "/documentation/development/"
+                            <> section
+                            <> "/index.html",
+                          ),
+                        ],
+                        [
+                          element.text(
+                            section
+                            |> string.capitalise
+                            |> string.replace("_", " "),
+                          ),
+                        ],
+                      ),
+                    ])
+                  }),
+                ),
+                doc_links(docs:, section: "development"),
+                html.p([], [element.text("Code")]),
+                html.ul(
+                  [],
+                  list.map(modules, fn(module) {
+                    html.li([], [
+                      html.a(
+                        [
+                          attribute.href(
+                            "/documentation/development/"
+                            <> module.component
+                            <> "/"
+                            <> module.href,
+                          ),
+                        ],
+                        [element.text(module.label)],
+                      ),
+                    ])
+                  }),
+                ),
+              ],
+            ),
+          ]),
+        ]),
+        element.unsafe_raw_html(
+          "",
+          "main",
+          [attribute.data("reference-content", "")],
+          main
+          |> string.remove_prefix("<main>")
+          |> string.remove_suffix("</main>")
+            <> html.p(
+            [
+              attribute.styles([
+                #("color", "var(--muted)"),
+                #("font-size", "0.9em"),
+              ]),
+            ],
+            [element.text(source_file)],
+          )
+          |> element.to_string(),
+        ),
       ]),
     ])
   "<!doctype html>\n" <> element.to_string(page)
