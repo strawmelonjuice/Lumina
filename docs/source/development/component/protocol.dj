@@ -1,0 +1,44 @@
+# The (Lumina) Polite Protocol
+
+The way Lumina communicates posts, follows, profile updates and more from one place to another, is dubbed the "Polite
+Protocol". It is being designed in a well-defined manner to enforce predictable behavior and eliminate ambiguity,
+ensuring edge cases cannot wreak havoc down the line.
+
+## Who uses it
+
+The Polite Protocol recognizes multiple types of `Actor`'s. Strictly speaking, an actor's role is defined by the type of message being sent:
+
+- *Infrastructural messages* are only ever sent by an [instance](/documentation/development/instance).
+- Typically, *user messages* are sent on a user's behalf.
+
+In practice, instances send most user messages using _delegate keys_. However, a delegate key can only sign ordinary messages
+on a user’s behalf. Privileged messages such as `Appoint` and `Dissolve` must be signed with the user’s main key.
+
+
+### What are infrastructural messages used for?
+
+Infrastructural messages have a very clear scope: They are used by instances to talk about _other_ messages.
+In practice, they mainly play a support role, if a post is sent out and it contains a media file, that media file will
+only be referenced by a content hash, but an [instance](/documentation/development/instance) could send out a
+[`Looking`](/documentation/development/protocol/lumina_messages.html#Looking) message to find out on which instance it
+can find this file.
+
+### What are user messages used for?
+
+A user message tells the network anything about the user that signed it. This may be the fact that they published a post
+with the following text, or may be that they've found a new [instance](/documentation/development/instance) to post it from.
+
+### Does an [instance](/documentation/development/instance) never send anything else in it's own name?
+
+Typically, no. An instance has delegate keys of the users that live on it, so it can send messages from their name,
+hopefully at their request (otherwise, revoke those delegate keys!) but doesn't have a need to sign any other types of
+messages from it's own instance-key.
+
+> This said, there are plans for a personal implementation in the shape of a single-person instance-client combination in
+> a TUI, but no work on that has started yet. And it would only use one key! 🤫
+>
+> -MLC Bloeiman
+
+### Are there other message types?
+
+There will be, but as of yet none have been defined!
