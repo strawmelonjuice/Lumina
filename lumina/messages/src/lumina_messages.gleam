@@ -30,10 +30,18 @@ import gleam/string
 /// it.
 pub type PoliteMessageSignedBits {
   PoliteMessageSignedBits(
-    actor: BitArray,
+    actor: PublicKey,
+    signer: Signer,
     message: BitArray,
-    signature: BitArray,
+    signature: Signature,
   )
+}
+
+/// The signing key is either the actor's main key or the one in an appointment.
+/// A reference does not itself authorize the signer.
+pub type Signer {
+  MainSigner
+  DelegateSigner(AppointmentHash)
 }
 
 /// After verifying and decoding [`PoliteMessageSignedBits`](#PoliteMessageSignedBits), you can construct it into this.
@@ -61,7 +69,7 @@ pub type PoliteMessage {
   ///
   /// _This is a privileged user message._
   Appoint(
-    pubkey: BitArray,
+    pubkey: PublicKey,
     scope: SubkeyScope,
     expires_after: Int,
     creation: Int,
@@ -104,6 +112,11 @@ pub type PoliteMessage {
   Got(origin: InstanceName, for: Looking)
 }
 
+pub type KeyAlgorithm {
+  SlhDsaSha2256s
+  Ed25519
+}
+
 /// A looking message is added to the instance portfolio when the instance is missing a resource.
 /// Any instance getting a Looking message has two options:
 /// - They don't have the resource, and instead forward the message into their gossip portfolio, adding their own as well.
@@ -133,10 +146,14 @@ pub type Error {
   ScopeDoesNotExist(numbered: Int)
   /// Tried decoding or packaging an invalid message.
   InvalidMessage
-  /// Tried packaging or encoding a public key of a size different than 32 bytes.
+  /// Tried packaging or encoding a public key of a size different than its algorithm requires.
   PubkeyWithWrongSize
-  /// The message signature being packaged is of a size different than 64 bytes.
-  SignageWithWrongSize
+  UnknownKeyAlgorithm(Int)
+  InvalidAppointmentHashSize
+  UnknownSignerTag(Int)
+  PackageTooLarge
+  /// The message signature being packaged is of a size different than its algorithm requires.
+  SignatureWithWrongSize
   /// While unzipping a badge of messages, got another number of packages than advertised.
   WrongNumberOfMessages(expected: Int, got: Int)
   /// While unzipping a bage of messages, the bytes did not line up correctly to shape an array of messages.
@@ -161,79 +178,122 @@ pub type Error {
 }
 
 // Functions ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-/// Packages one or more signed messages into a single `BitArray`, ready to transfer or serve.
+// Provisional cap: up to 35 minimal main-key SLH-DSA entries; real payloads may fit fewer.
+const max_package_bytes = 1_048_576
+
+/// Canonical signature input, independent of batch position or other entries.
+/// Callers must resolve and authorize the signer, and verify using that key's algorithm.
+pub fn signing_input(
+  actor: PublicKey,
+  signer: Signer,
+  message: BitArray,
+) -> Result(BitArray, Error) {
+  case bit_array.bit_size(message) % 8 {
+    0 -> {
+      let actor_bits = encode_key(actor)
+      let signer_bits = encode_signer(signer)
+      Ok(<<
+        "Lumina/Polite/SignedMessage":utf8,
+        0,
+        actor_bits:bits,
+        signer_bits:bits,
+        message:bits,
+      >>)
+    }
+    _ -> Error(InvalidMessage)
+  }
+}
+
+/// Bytes to hash with SHA-256 for an appointment reference: one signed entry,
+/// prefixed by its hash domain, independent of the surrounding batch.
+/// The caller still needs to establish that this is an authorized main-signed Appoint.
+pub fn appointment_hash_input(
+  value: PoliteMessageSignedBits,
+) -> Result(BitArray, Error) {
+  case value.signer, from_bits(value.message) {
+    MainSigner, Ok(Appoint(..)) -> {
+      let entry = encode_entry(value)
+      Ok(<<"Lumina/Polite/Appointment":utf8, 0, entry:bits>>)
+    }
+    _, _ -> Error(InvalidMessage)
+  }
+}
+
+/// Marker, count, then length-prefixed entries. Empty batches are invalid.
+/// Each entry contains a tagged actor key, signer reference, tagged signature and message.
 pub fn package(
   from_message from: List(PoliteMessageSignedBits),
 ) -> Result(BitArray, Error) {
-  use packages <- result.map(
-    from
-    |> list.map(fn(from) {
-      let PoliteMessageSignedBits(actor:, message:, signature: signed) = from
-
-      case bit_array.byte_size(actor), bit_array.byte_size(signed) {
-        32, 64 -> Ok(<<actor:bits, signed:bits, message:bits>>)
-
-        _, 64 -> Error(PubkeyWithWrongSize)
-
-        32, _ -> Error(SignageWithWrongSize)
-        _, _ -> Error(InvalidMessage)
-      }
-    })
-    |> result.all,
-  )
-  case packages {
-    [] -> <<>>
-    [message] -> <<1:16, message:bits>>
-    messages -> {
-      <<
-        list.length(messages):16,
-        list.fold(messages, <<>>, fn(acc, message) {
-          <<acc:bits, bit_array.byte_size(message):32, message:bits>>
-        }):bits,
-      >>
+  let count = list.length(from)
+  case count {
+    0 -> Error(MalformedPackage)
+    n if n > 65_535 -> Error(PackageTooLarge)
+    _ -> {
+      use #(chunks, _) <- result.map(
+        list.try_fold(from, #([], 8), fn(acc, value) {
+          let #(chunks, total) = acc
+          let signer_size = case value.signer {
+            MainSigner -> 1
+            DelegateSigner(_) -> 33
+          }
+          let size =
+            2
+            + key_size(value.actor.algorithm)
+            + signer_size
+            + signature_size(value.signature.algorithm)
+            + bit_array.byte_size(value.message)
+          case
+            bit_array.bit_size(value.message) % 8,
+            total + 4 + size <= max_package_bytes
+          {
+            0, True -> {
+              let entry = encode_entry(value)
+              Ok(#([<<size:32, entry:bits>>, ..chunks], total + 4 + size))
+            }
+            _, False -> Error(PackageTooLarge)
+            _, _ -> Error(MalformedPackage)
+          }
+        }),
+      )
+      bit_array.concat([
+        <<0, 0, 0x4c, 0x4d, 0x4e, 0x41, count:16>>,
+        ..list.reverse(chunks)
+      ])
     }
   }
 }
 
-/// Unpackages a signed message or a badge of signed messages
 pub fn unpackage(
   payload payload: BitArray,
 ) -> Result(List(PoliteMessageSignedBits), Error) {
-  case payload {
-    <<1:16, actor:bytes-size(32), signed:bytes-size(64), message:bits>> -> {
-      [PoliteMessageSignedBits(actor:, message:, signature: signed)] |> Ok
-    }
-    <<n:16, and:bits>> -> {
-      use packages <- result.try(unpackage_loop([], from: and))
-      let got = list.length(packages)
-      case n == got {
-        True -> Ok(packages)
-        False -> Error(WrongNumberOfMessages(expected: n, got:))
+  case bit_array.byte_size(payload) > max_package_bytes {
+    True -> Error(PackageTooLarge)
+    False ->
+      case payload {
+        <<0, 0, 0x4c, 0x4d, 0x4e, 0x41, count:16, rest:bits>> if count > 0 ->
+          unpack_entries(rest, count, [])
+        _ -> Error(MalformedPackage)
       }
-    }
-    _ -> Error(MalformedPackage)
   }
 }
 
-fn unpackage_loop(
-  unzipped: List(BitArray),
-  from from: BitArray,
+fn unpack_entries(
+  input: BitArray,
+  count: Int,
+  acc: List(PoliteMessageSignedBits),
 ) -> Result(List(PoliteMessageSignedBits), Error) {
-  case from {
-    <<len:32, this:bytes-size(len), rest:bits>> ->
-      unpackage_loop([this, ..unzipped], rest)
-    <<>> ->
-      list.reverse(unzipped)
-      |> list.map(fn(pkg) {
-        case pkg {
-          <<1:16, actor:bytes-size(32), signed:bytes-size(64), message:bits>> ->
-            Ok(PoliteMessageSignedBits(actor:, message:, signature: signed))
-
-          _ -> Error(UnalignedBadge)
-        }
-      })
-      |> result.all
-    _ -> Error(UnalignedBadge)
+  case count, input {
+    0, <<>> -> Ok(list.reverse(acc))
+    n, <<size:32, entry:bytes-size(size), rest:bits>> if n > 0 -> {
+      use #(actor, tail) <- result.try(take_key(entry))
+      use #(signer, tail) <- result.try(take_signer(tail))
+      use #(signature, message) <- result.try(take_signature(tail))
+      unpack_entries(rest, count - 1, [
+        PoliteMessageSignedBits(actor:, signer:, message:, signature:),
+        ..acc
+      ])
+    }
+    _, _ -> Error(MalformedPackage)
   }
 }
 
@@ -241,20 +301,19 @@ fn unpackage_loop(
 /// into a [`PoliteMessage`](#PoliteMessage) type.
 pub fn from_bits(payload: BitArray) -> Result(PoliteMessage, Error) {
   case payload {
-    <<
-      0x00,
-      0x01,
-      pubkey:bytes-size(32),
-      scope_int:size(8),
-      expires_after:64,
-      creation:64,
-    >> -> {
-      use target <- result.map(case scope_int {
-        1 -> Ok(Delegate)
-        2 -> Ok(Managed)
-        numbered -> Error(ScopeDoesNotExist(numbered:))
-      })
-      Appoint(pubkey:, scope: target, expires_after:, creation:)
+    <<0x00, 0x01, rest:bits>> -> {
+      use #(pubkey, fields) <- result.try(take_key(rest))
+      case fields {
+        <<scope_int:8, expires_after:64, creation:64>> -> {
+          use target <- result.map(case scope_int {
+            1 -> Ok(Delegate)
+            2 -> Ok(Managed)
+            numbered -> Error(ScopeDoesNotExist(numbered:))
+          })
+          Appoint(pubkey:, scope: target, expires_after:, creation:)
+        }
+        _ -> Error(InvalidMessage)
+      }
     }
     <<0x00, 0x02>> -> Ok(Dissolve)
 
@@ -310,22 +369,12 @@ pub fn from_bits(payload: BitArray) -> Result(PoliteMessage, Error) {
 pub fn to_bits(message message: PoliteMessage) -> Result(BitArray, Error) {
   case message {
     Appoint(pubkey:, scope:, expires_after:, creation:) -> {
-      case bit_array.byte_size(pubkey) {
-        32 ->
-          <<
-            0x00,
-            0x01,
-            pubkey:bits,
-            case scope {
-              Delegate -> 1
-              Managed -> 2
-            }:8,
-            expires_after:64,
-            creation:64,
-          >>
-          |> Ok
-        _ -> Error(PubkeyWithWrongSize)
+      let key = encode_key(pubkey)
+      let scope_tag = case scope {
+        Delegate -> 1
+        Managed -> 2
       }
+      Ok(<<0x00, 0x01, key:bits, scope_tag:8, expires_after:64, creation:64>>)
     }
     Dissolve -> Ok(<<0x00, 0x02>>)
     AnnounceMe(instance:, alias:, displayname:, creation:) -> {
@@ -482,6 +531,110 @@ fn is_digit(c: String) -> Bool {
   }
 }
 
+pub fn public_key_parts(key: PublicKey) -> #(KeyAlgorithm, BitArray) {
+  #(key.algorithm, key.bits)
+}
+
+pub fn signature_parts(signed: Signature) -> #(KeyAlgorithm, BitArray) {
+  #(signed.algorithm, signed.bits)
+}
+
+fn key_size(algorithm: KeyAlgorithm) -> Int {
+  case algorithm {
+    SlhDsaSha2256s -> 64
+    Ed25519 -> 32
+  }
+}
+
+fn signature_size(algorithm: KeyAlgorithm) -> Int {
+  case algorithm {
+    SlhDsaSha2256s -> 29_792
+    Ed25519 -> 64
+  }
+}
+
+fn algorithm_tag(algorithm: KeyAlgorithm) -> Int {
+  case algorithm {
+    SlhDsaSha2256s -> 0
+    Ed25519 -> 1
+  }
+}
+
+fn parse_algorithm(tag: Int) -> Result(KeyAlgorithm, Error) {
+  case tag {
+    0 -> Ok(SlhDsaSha2256s)
+    1 -> Ok(Ed25519)
+    _ -> Error(UnknownKeyAlgorithm(tag))
+  }
+}
+
+fn encode_entry(value: PoliteMessageSignedBits) -> BitArray {
+  let key = encode_key(value.actor)
+  let signer = encode_signer(value.signer)
+  <<
+    key:bits,
+    signer:bits,
+    algorithm_tag(value.signature.algorithm):8,
+    value.signature.bits:bits,
+    value.message:bits,
+  >>
+}
+
+fn encode_signer(signer: Signer) -> BitArray {
+  case signer {
+    MainSigner -> <<0>>
+    DelegateSigner(AppointmentHash(hash)) -> <<1, hash:bits>>
+  }
+}
+
+fn take_signer(input: BitArray) -> Result(#(Signer, BitArray), Error) {
+  case input {
+    <<0, rest:bits>> -> Ok(#(MainSigner, rest))
+    <<1, hash:bytes-size(32), rest:bits>> ->
+      Ok(#(DelegateSigner(AppointmentHash(hash)), rest))
+    <<tag:8, _:bits>> if tag > 1 -> Error(UnknownSignerTag(tag))
+    _ -> Error(MalformedPackage)
+  }
+}
+
+fn encode_key(key: PublicKey) -> BitArray {
+  <<algorithm_tag(key.algorithm):8, key.bits:bits>>
+}
+
+fn take_key(input: BitArray) -> Result(#(PublicKey, BitArray), Error) {
+  case input {
+    <<tag:8, tail:bits>> -> {
+      use algorithm <- result.try(parse_algorithm(tag))
+      let size = key_size(algorithm)
+      case tail {
+        <<bits:bytes-size(size), rest:bits>> -> {
+          use key <- result.map(public_key(algorithm, bits))
+          #(key, rest)
+        }
+        _ -> Error(MalformedPackage)
+      }
+    }
+    _ -> Error(MalformedPackage)
+  }
+}
+
+fn take_signature(input: BitArray) -> Result(#(Signature, BitArray), Error) {
+  case input {
+    <<tag:8, tail:bits>> -> {
+      use algorithm <- result.try(parse_algorithm(tag))
+      let size = signature_size(algorithm)
+      case tail {
+        <<bits:bytes-size(size), rest:bits>> -> {
+          use signed <- result.map(signature(algorithm, bits))
+          #(signed, rest)
+        }
+        _ -> Error(MalformedPackage)
+      }
+    }
+    _ -> Error(MalformedPackage)
+  }
+}
+
 // Opaque types ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 pub opaque type InstanceName {
   InstanceName(name: String)
@@ -532,4 +685,48 @@ pub fn string_to_user_alias(v) {
 
 pub fn user_alias(s: UserAlias) {
   s.username
+}
+
+pub opaque type PublicKey {
+  PublicKey(algorithm: KeyAlgorithm, bits: BitArray)
+}
+
+pub opaque type Signature {
+  Signature(algorithm: KeyAlgorithm, bits: BitArray)
+}
+
+pub fn public_key(
+  algorithm: KeyAlgorithm,
+  bits: BitArray,
+) -> Result(PublicKey, Error) {
+  case bit_array.bit_size(bits) == key_size(algorithm) * 8 {
+    True -> Ok(PublicKey(algorithm:, bits:))
+    False -> Error(PubkeyWithWrongSize)
+  }
+}
+
+pub fn signature(
+  algorithm: KeyAlgorithm,
+  bits: BitArray,
+) -> Result(Signature, Error) {
+  case bit_array.bit_size(bits) == signature_size(algorithm) * 8 {
+    True -> Ok(Signature(algorithm:, bits:))
+    False -> Error(SignatureWithWrongSize)
+  }
+}
+
+/// SHA-256 of `appointment_hash_input`, not merely a hash of the delegate key.
+pub opaque type AppointmentHash {
+  AppointmentHash(bits: BitArray)
+}
+
+pub fn appointment_hash(bits: BitArray) -> Result(AppointmentHash, Error) {
+  case bit_array.bit_size(bits) == 256 {
+    True -> Ok(AppointmentHash(bits))
+    False -> Error(InvalidAppointmentHashSize)
+  }
+}
+
+pub fn appointment_hash_bits(hash: AppointmentHash) -> BitArray {
+  hash.bits
 }
