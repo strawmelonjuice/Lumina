@@ -59,8 +59,6 @@
         postgres = pkgs.postgresql_18;
         dbmate = pkgs.dbmate;
 
-        just = pkgs.just;
-
         libs = pkgs.stdenv.mkDerivation {
           pname = "lumina-gleam-deps";
           version = "1.0";
@@ -100,6 +98,9 @@
       deps = dependencies;
 
       scripts = {
+        list = pkgs.writeShellScriptBin "list" ''
+          printf '%s\n' ${pkgs.lib.escapeShellArgs (map (name: "lumina-dev:" + name) (builtins.attrNames scripts))}
+        '';
         prepare-build = pkgs.writeShellScriptBin "prepare-build" ''
           set -euo pipefail
 
@@ -148,6 +149,76 @@
           (cd ./lumina/backend/ && gleam run)'';
         into-shipment = pkgs.writeShellScriptBin "into-shipment" ''
           set -euo pipefail
+          ${scripts.prepare-build}/bin/prepare-build
+          (cd ./lumina/backend && gleam export erlang-shipment)
+        '';
+        test-spa = pkgs.writeShellScriptBin "test-spa" ''
+          set -euo pipefail
+          export PATH="${pkgs.deno}/bin:$PATH"
+          cd ./lumina/web/initialiser
+          gleam test --target javascript --runtime deno
+        '';
+        start-db = pkgs.writeShellScriptBin "start-db" ''
+          set -euo pipefail
+          if ! ${deps.postgres}/bin/pg_ctl -D "$PGDATA" status >/dev/null 2>&1; then
+            ${deps.postgres}/bin/pg_ctl -D "$PGDATA" -l "$LOG_PATH" -o '-c listen_addresses="127.0.0.1"' start
+          fi
+          echo "Be sure to run pg_ctl stop when done!"
+        '';
+        migrate = pkgs.writeShellScriptBin "migrate" ''
+          set -euo pipefail
+          export DATABASE_URL="''${DATABASE_URL:-''${LUMINA_DB_URL:-postgresql://postgres@127.0.0.1:5432/postgres?sslmode=disable}}"
+          ${deps.dbmate}/bin/dbmate up
+          (cd ./lumina/backend && (gleam run --no-print-progress -m squirrel check || gleam run --no-print-progress -m squirrel))
+        '';
+        test-instance = pkgs.writeShellScriptBin "test-instance" ''
+          set -euo pipefail
+          ${scripts.prepare-build}/bin/prepare-build
+          started_db=0
+          cleanup() {
+            if [ "$started_db" -eq 1 ]; then
+              ${deps.postgres}/bin/pg_ctl -D "$PGDATA" stop
+            fi
+          }
+          if ! ${deps.postgres}/bin/pg_ctl -D "$PGDATA" status >/dev/null 2>&1; then
+            ${deps.postgres}/bin/pg_ctl -D "$PGDATA" -l "$LOG_PATH" -o '-c listen_addresses="127.0.0.1"' start
+            started_db=1
+            trap cleanup EXIT
+          fi
+          ${scripts.migrate}/bin/migrate
+          (cd ./lumina/backend && gleam test)
+        '';
+        test = pkgs.writeShellScriptBin "test" ''
+          set -euo pipefail
+          ${scripts.test-spa}/bin/test-spa &
+          pid_spa=$!
+          ${scripts.test-instance}/bin/test-instance &
+          pid_instance=$!
+          status=0
+          wait "$pid_spa" || status=$?
+          wait "$pid_instance" || status=$?
+          exit "$status"
+        '';
+        dev = pkgs.writeShellScriptBin "dev" ''
+          set -euo pipefail
+          started_db=0
+          cleanup() {
+            if [ "$started_db" -eq 1 ]; then
+              ${deps.postgres}/bin/pg_ctl -D "$PGDATA" stop
+            fi
+          }
+          if ! ${deps.postgres}/bin/pg_ctl -D "$PGDATA" status >/dev/null 2>&1; then
+            ${deps.postgres}/bin/pg_ctl -D "$PGDATA" -l "$LOG_PATH" -o '-c listen_addresses="127.0.0.1"' start
+            started_db=1
+            trap cleanup EXIT
+          fi
+          ${scripts.migrate}/bin/migrate
+          ${deps.watchexec}/bin/watchexec --restart --verbose --wrap-process=session --stop-signal SIGTERM --exts gleam,mjs,mts,djot,css --debounce 500ms -- ${scripts.run}/bin/run
+        '';
+        clean = pkgs.writeShellScriptBin "clean" ''
+          set -euo pipefail
+          (cd ./lumina/backend && gleam clean)
+          (cd ./lumina/web/initialiser && gleam clean)
         '';
         build-docs = pkgs.writeShellScriptBin "build-docs" "set -euo pipefail\n(cd ./tooling/doccollect/ && gleam run)";
         wisp-deploy-docs = pkgs.writeShellScriptBin "wisp-deploy-docs" ''
@@ -211,7 +282,6 @@
           postgres
           dbmate
           node
-          just
 
           prefixedScripts
         ]
@@ -227,7 +297,11 @@
           install -Dm644 ${oatVendorDir}/.rev ./vendor/oat/.rev
 
           export LUMINA_DEBUG='1'
-          export PGDATA="$(pwd)/lumina/backend/build/data/data/.postgres"
+          export LUMINA_CONF_DIR="$(pwd)/lumina/backend/build/data/config"
+          export LUMINA_DATA_DIR="$(pwd)/lumina/backend/build/data/data"
+          export LUMINA_DB_URL="postgresql://postgres@127.0.0.1:5432/postgres?sslmode=disable"
+          mkdir -p "$LUMINA_CONF_DIR" "$LUMINA_DATA_DIR"
+          export PGDATA="$LUMINA_DATA_DIR/.postgres"
           export PGHOST="/tmp"
           export LOG_PATH="$PGDATA/server.log"
 
@@ -243,7 +317,8 @@
               echo "Could not initialise Lumina's dev database at $PGDATA." >&2
             fi
           fi
-          echo "Use just to run these recipes."
+          echo "Data is stored in $LUMINA_DATA_DIR, configuration in $LUMINA_CONF_DIR."
+          echo "Run lumina-dev:list to see available dev scripts."
         '';
       };
       packages.x86_64-linux.lumina-server = pkgs.stdenv.mkDerivation {

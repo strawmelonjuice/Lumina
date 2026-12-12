@@ -16,17 +16,17 @@ and forks are still prefered.
 
 ### Developing
 
-Using the nix dev shell and the `just` task runner is recommended, as this ensures the environment is properly set.
+Using the nix dev shell is recommended, as this ensures the environment is properly set.
 
 > TIP:
 >
 > If you save a lot and prefer not to have the OTP Observer be restarted every time you save a file, try `unset LUMINA_DEBUG`.
 
 ```sh
-just dev # Prepares your enviroment and builds/runs the server with file watching.
+lumina-dev:dev # Prepares your environment and builds/runs the server with file watching.
 ```
 
-Run `just --list` to see all possible recipes.
+From `nix develop`, run `lumina-dev:test` for both SPA and instance tests (`lumina-dev:test-spa` / `lumina-dev:test-instance` individually), `lumina-dev:into-shipment` to export the Erlang shipment, and `lumina-dev:clean` to clean the backend and SPA build artifacts (not the database). Run `lumina-dev:list` to see all available flake scripts.
 
 When running Lumina server in development mode, it automatically creates two accounts for you and one of those has an attached
 post on the global timeline.

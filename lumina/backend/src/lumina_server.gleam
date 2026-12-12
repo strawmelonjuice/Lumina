@@ -35,7 +35,7 @@ import witness
 // Main ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 /// This is the main entrypoint to `gleam run`, and as long as this function runs, the application defined in `start()` runs.
-/// It also starts the OTP observer when ran with `just dev`.
+/// It also starts the OTP observer when ran with `lumina-dev:dev`.
 pub fn main() {
   let _ =
     envoy.get("LUMINA_DEBUG")

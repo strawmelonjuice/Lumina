@@ -12,7 +12,6 @@ dependencies:
   - beamMinimal29Packages.erlang
   - beamMinimal29Packages.rebar3
   - gleam
-  - just
   - deno
   - erlang-language-platform
   - clang
@@ -31,7 +30,9 @@ steps:
       echo "port = 5432" >> "$PGDATA/postgresql.conf"
       echo "unix_socket_directories = '$PGHOST'" >> "$PGDATA/postgresql.conf"
       pg_ctl -D "$PGDATA" -l "$LOG_PATH" -o "-c listen_addresses=\"127.0.0.1\"" start
-      just migrate
+      export DATABASE_URL="postgresql://postgres@127.0.0.1:5432/postgres?sslmode=disable"
+      dbmate up
+      cd ./lumina/backend/ && (gleam run --no-print-progress -m squirrel check || gleam run --no-print-progress -m squirrel)
 
   - name: "Check format of instance code"
     command: |
