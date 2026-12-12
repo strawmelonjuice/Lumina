@@ -177,9 +177,15 @@ pub type Error {
   DisplayNameTooLong
 }
 
-// Functions ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-// Provisional cap: up to 35 minimal main-key SLH-DSA entries; real payloads may fit fewer.
+// Constants ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+/// A signed package may not exceed 1 MiB, or 1048576 bytes.
 const max_package_bytes = 1_048_576
+
+/// The package header, which consists out of the package format `0LMNA` and the number of messages bundled into the package.
+const package_header_bytes = 8
+
+// Functions ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 /// Canonical signature input, independent of batch position or other entries.
 /// Callers must resolve and authorize the signer, and verify using that key's algorithm.
@@ -219,54 +225,70 @@ pub fn appointment_hash_input(
   }
 }
 
-/// Marker, count, then length-prefixed entries. Empty batches are invalid.
-/// Each entry contains a tagged actor key, signer reference, tagged signature and message.
+/// Encode entries in order into packages strictly smaller than 1 MiB.
+/// Empty input yields no packages. An entry that cannot fit alone is an error.
 pub fn package(
   from_message from: List(PoliteMessageSignedBits),
-) -> Result(BitArray, Error) {
-  let count = list.length(from)
-  case count {
-    0 -> Error(MalformedPackage)
-    n if n > 65_535 -> Error(PackageTooLarge)
-    _ -> {
-      use #(chunks, _) <- result.map(
-        list.try_fold(from, #([], 8), fn(acc, value) {
-          let #(chunks, total) = acc
-          let signer_size = case value.signer {
-            MainSigner -> 1
-            DelegateSigner(_) -> 33
+) -> Result(List(BitArray), Error) {
+  let finish_package = fn(entries: List(BitArray), count: Int) -> BitArray {
+    bit_array.concat([
+      <<0, 0, 0x4c, 0x4d, 0x4e, 0x41, count:16>>,
+      ..list.reverse(entries)
+    ])
+  }
+  use #(packages, entries, count, _) <- result.map(
+    list.try_fold(from, #([], [], 0, package_header_bytes), fn(state, value) {
+      let #(packages, entries, count, total) = state
+      let signer_size = case value.signer {
+        MainSigner -> 1
+        DelegateSigner(_) -> 33
+      }
+      let size =
+        2
+        + key_size(value.actor.algorithm)
+        + signer_size
+        + signature_size(value.signature.algorithm)
+        + bit_array.byte_size(value.message)
+      let framed_size = 4 + size
+      case
+        bit_array.bit_size(value.message) % 8,
+        package_header_bytes + framed_size < max_package_bytes
+      {
+        _, False -> Error(PackageTooLarge)
+        0, True -> {
+          let entry = encode_entry(value)
+          let framed = <<size:32, entry:bits>>
+          case total + framed_size < max_package_bytes {
+            True ->
+              Ok(#(
+                packages,
+                [framed, ..entries],
+                count + 1,
+                total + framed_size,
+              ))
+            False ->
+              Ok(#(
+                [finish_package(entries, count), ..packages],
+                [framed],
+                1,
+                package_header_bytes + framed_size,
+              ))
           }
-          let size =
-            2
-            + key_size(value.actor.algorithm)
-            + signer_size
-            + signature_size(value.signature.algorithm)
-            + bit_array.byte_size(value.message)
-          case
-            bit_array.bit_size(value.message) % 8,
-            total + 4 + size <= max_package_bytes
-          {
-            0, True -> {
-              let entry = encode_entry(value)
-              Ok(#([<<size:32, entry:bits>>, ..chunks], total + 4 + size))
-            }
-            _, False -> Error(PackageTooLarge)
-            _, _ -> Error(MalformedPackage)
-          }
-        }),
-      )
-      bit_array.concat([
-        <<0, 0, 0x4c, 0x4d, 0x4e, 0x41, count:16>>,
-        ..list.reverse(chunks)
-      ])
-    }
+        }
+        _, _ -> Error(MalformedPackage)
+      }
+    }),
+  )
+  case entries {
+    [] -> list.reverse(packages)
+    _ -> list.reverse([finish_package(entries, count), ..packages])
   }
 }
 
 pub fn unpackage(
   payload payload: BitArray,
 ) -> Result(List(PoliteMessageSignedBits), Error) {
-  case bit_array.byte_size(payload) > max_package_bytes {
+  case bit_array.byte_size(payload) >= max_package_bytes {
     True -> Error(PackageTooLarge)
     False ->
       case payload {
@@ -287,7 +309,34 @@ fn unpack_entries(
     n, <<size:32, entry:bytes-size(size), rest:bits>> if n > 0 -> {
       use #(actor, tail) <- result.try(take_key(entry))
       use #(signer, tail) <- result.try(take_signer(tail))
-      use #(signature, message) <- result.try(take_signature(tail))
+      use #(signature, message) <- result.try(fn(input: BitArray) -> Result(
+        #(Signature, BitArray),
+        Error,
+      ) {
+        case input {
+          <<tag:8, tail:bits>> -> {
+            use algorithm <- result.try(fn(tag: Int) -> Result(
+              KeyAlgorithm,
+              Error,
+            ) {
+              case tag {
+                0 -> Ok(SlhDsaSha2256s)
+                1 -> Ok(Ed25519)
+                _ -> Error(UnknownKeyAlgorithm(tag))
+              }
+            }(tag))
+            let size = signature_size(algorithm)
+            case tail {
+              <<bits:bytes-size(size), rest:bits>> -> {
+                use signed <- result.map(signature(algorithm, bits))
+                #(signed, rest)
+              }
+              _ -> Error(MalformedPackage)
+            }
+          }
+          _ -> Error(MalformedPackage)
+        }
+      }(tail))
       unpack_entries(rest, count - 1, [
         PoliteMessageSignedBits(actor:, signer:, message:, signature:),
         ..acc
@@ -560,14 +609,6 @@ fn algorithm_tag(algorithm: KeyAlgorithm) -> Int {
   }
 }
 
-fn parse_algorithm(tag: Int) -> Result(KeyAlgorithm, Error) {
-  case tag {
-    0 -> Ok(SlhDsaSha2256s)
-    1 -> Ok(Ed25519)
-    _ -> Error(UnknownKeyAlgorithm(tag))
-  }
-}
-
 fn encode_entry(value: PoliteMessageSignedBits) -> BitArray {
   let key = encode_key(value.actor)
   let signer = encode_signer(value.signer)
@@ -604,29 +645,18 @@ fn encode_key(key: PublicKey) -> BitArray {
 fn take_key(input: BitArray) -> Result(#(PublicKey, BitArray), Error) {
   case input {
     <<tag:8, tail:bits>> -> {
-      use algorithm <- result.try(parse_algorithm(tag))
+      use algorithm <- result.try(fn(tag: Int) -> Result(KeyAlgorithm, Error) {
+        case tag {
+          0 -> Ok(SlhDsaSha2256s)
+          1 -> Ok(Ed25519)
+          _ -> Error(UnknownKeyAlgorithm(tag))
+        }
+      }(tag))
       let size = key_size(algorithm)
       case tail {
         <<bits:bytes-size(size), rest:bits>> -> {
           use key <- result.map(public_key(algorithm, bits))
           #(key, rest)
-        }
-        _ -> Error(MalformedPackage)
-      }
-    }
-    _ -> Error(MalformedPackage)
-  }
-}
-
-fn take_signature(input: BitArray) -> Result(#(Signature, BitArray), Error) {
-  case input {
-    <<tag:8, tail:bits>> -> {
-      use algorithm <- result.try(parse_algorithm(tag))
-      let size = signature_size(algorithm)
-      case tail {
-        <<bits:bytes-size(size), rest:bits>> -> {
-          use signed <- result.map(signature(algorithm, bits))
-          #(signed, rest)
         }
         _ -> Error(MalformedPackage)
       }
