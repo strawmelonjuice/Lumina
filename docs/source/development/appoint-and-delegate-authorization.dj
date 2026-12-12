@@ -1,0 +1,17 @@
+---
+{"title": "Appoint and delegate authorization"}
+---
+# Appoint and delegate authorization
+
+If an instance is going to speak for me, I don't have to hand it my main key. I can sign an `Appoint` instead. It names the key I'm appointing, what scope it gets, when the appointment was made, and how many seconds it lasts. `Appoint` is a privileged user message, so a delegate can't sign one in my name.
+
+## What does an appointment look like?
+
+The message starts with `00 01`, followed by the appointed public key (with its algorithm tag), a one-byte scope, then the lifetime and creation time as two eight-byte integers. Scope `01` is `Delegate`, for signing on the actor's behalf. Scope `02` is `Managed`, intended for letting another actor and its delegates sign ordinary messages for a managed actor. A scope in the wire format isn't proof that a receiver implements the policy for it.
+
+## How do I know which appointment the signer used?
+
+A delegated entry includes a hash of the exact signed `Appoint`, not just its public key. The same key could have been appointed twice, with different scopes or lifetimes. The hash is SHA-256 over `Lumina/Polite/Appointment`, a zero byte, and the encoded signed appointment entry (without its package header or entry length). The signature input for the delegated entry binds that reference: `Lumina/Polite/SignedMessage`, a zero byte, the tagged actor key, the signer reference, then the message bytes.
+
+If all you have is the reference, you don't know yet that the signer was authorized. Find the named appointment, check the actor and main-key signature, then check the scope and lifetime before verifying the delegated signature with the appointed key. A date the delegate supplies isn't proof that you saw the message while the appointment was valid.
+
