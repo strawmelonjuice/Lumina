@@ -1,0 +1,24 @@
+---
+{"title": "Actors and DID formats"}
+---
+# Actors and DID formats
+
+An _actor_ is who a message speaks for. A _signer_ is the key that actually signed it. If I let an instance send ordinary messages for me, those messages are still from my actor, even though the instance used a key I appointed. That isn't the same as an infrastructural message, where the instance speaks for itself.
+
+## What does a DID tell me?
+
+A user DID here encodes the actor's main public key. It doesn't tell you which instance the user is on, whether they've appointed a delegate, or whether a message is authentic. Moving to another instance doesn't require the user to give up that key.
+
+The shared [DID module](/documentation/development/protocol/lumina_messages/did.html) writes these forms:
+
+- `did:lumina:<payload>` for a 32-byte Ed25519 public key.
+- `did:lumina:slhdsa-sha2-256s:<payload>` for a 64-byte SLH-DSA-SHA2-256s public key.
+- `did:key:z<payload>` for either, with the codec prefix and key encoded together in Base58btc. The prefix bytes are `ed 01` for Ed25519 and `a8 24` for SLH-DSA-SHA2-256s (draft multicodec `0x1228`).
+
+The `did:lumina:` payloads use unpadded URL-safe Base64. The `did:key:` encoder writes Base58btc; the decoder also has a legacy Base64URL fallback when that decoding fails. The helper returns key bytes for identity lookup, not a decision about which signing key to trust. Public keys in a signed message have their own tags; see [message encoding](./message-encoding-and-package-framing.html).
+
+## Preferred algorithm
+
+SLH-DSA-SHA2-256s is the choice for the reference implementation's main key. Ed25519 being representable in the protocol
+is however, a conscious choice, other implementation may choose to use it, the reference implementation may in the
+future warn about unsafe algorithms, but ed25519 is as of 2026-12-12 not yet verified to be unsafe.
