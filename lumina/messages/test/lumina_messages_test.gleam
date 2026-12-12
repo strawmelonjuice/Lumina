@@ -102,7 +102,7 @@ pub fn envelope_round_trip_test() {
       ed_signature,
     )
   list.each([[root], [root, other]], fn(entries) {
-    let assert Ok(bits) = lumina_messages.package(entries)
+    let assert Ok([bits]) = lumina_messages.package(entries)
     let assert <<0, 0, 0x4c, 0x4d, 0x4e, 0x41, count:16, _:bits>> = bits
     assert count == list.length(entries)
     assert lumina_messages.unpackage(bits) == Ok(entries)
@@ -140,7 +140,7 @@ pub fn envelope_malformed_test() {
       65_535:16,
     >>)
     == Error(lumina_messages.MalformedPackage)
-  assert lumina_messages.package([]) == Error(lumina_messages.MalformedPackage)
+  assert lumina_messages.package([]) == Ok([])
 }
 
 pub fn signing_input_binds_signer_and_actor_test() {
@@ -178,8 +178,6 @@ pub fn envelope_size_boundary_test() {
     lumina_messages.public_key(lumina_messages.Ed25519, fixture(32))
   let assert Ok(signed) =
     lumina_messages.signature(lumina_messages.Ed25519, fixture(64))
-  // Header 8 + entry length 4 + two algorithm tags + signer tag + key 32 + signature 64.
-  let payload = bit_array.from_string(string.repeat("z", 1_048_576 - 111))
   let entry = fn(message) {
     lumina_messages.PoliteMessageSignedBits(
       key,
@@ -188,11 +186,79 @@ pub fn envelope_size_boundary_test() {
       signed,
     )
   }
-  let assert Ok(bits) = lumina_messages.package([entry(payload)])
-  assert bit_array.byte_size(bits) == 1_048_576
+  let payload = bit_array.from_string(string.repeat("z", 1_048_576 - 112))
+  let assert Ok([bits]) = lumina_messages.package([entry(payload)])
+  assert bit_array.byte_size(bits) == 1_048_575
   assert lumina_messages.unpackage(bits) == Ok([entry(payload)])
   assert lumina_messages.package([entry(<<payload:bits, 0>>)])
     == Error(lumina_messages.PackageTooLarge)
   assert lumina_messages.unpackage(<<bits:bits, 0>>)
     == Error(lumina_messages.PackageTooLarge)
+  let next = entry(<<0, 2>>)
+  // Framed overhead is 103 bytes per Ed25519 entry, plus the 8-byte package header.
+  let first = fn(adjustment) {
+    entry(
+      bit_array.from_string(string.repeat(
+        "z",
+        1_048_576 - 8 - 206 - 2 + adjustment,
+      )),
+    )
+  }
+  let assert Ok([just_under]) = lumina_messages.package([first(-1), next])
+  assert bit_array.byte_size(just_under) == 1_048_575
+  list.each([0, 1], fn(adjustment) {
+    let original = [first(adjustment), next]
+    let assert Ok([a, b]) = lumina_messages.package(original)
+    let assert Ok([first_decoded]) = lumina_messages.unpackage(a)
+    let assert Ok([second_decoded]) = lumina_messages.unpackage(b)
+    assert [first_decoded, second_decoded] == original
+  })
+}
+
+pub fn maximum_announce_me_splits_test() {
+  let label = string.repeat("a", 63)
+  let domain =
+    label
+    <> "."
+    <> label
+    <> "."
+    <> label
+    <> "."
+    <> string.repeat("b", 59)
+    <> ".a"
+  let assert Ok(instance) = lumina_messages.string_to_instance_name(domain)
+  let assert Ok(alias) =
+    lumina_messages.string_to_user_alias(string.repeat("a", 25))
+  // One base per grapheme, plus combining marks (2 bytes each).
+  let displayname =
+    "a" <> string.repeat("\u{0301}", 32_300) <> string.repeat("b", 399)
+  assert string.length(displayname) == 400
+  assert string.byte_size(displayname) == 65_000
+  let assert Ok(actor) =
+    lumina_messages.public_key(lumina_messages.SlhDsaSha2256s, fixture(64))
+  let assert Ok(hash) = lumina_messages.appointment_hash(fixture(32))
+  let assert Ok(signed) =
+    lumina_messages.signature(lumina_messages.SlhDsaSha2256s, fixture(29_792))
+  let expected =
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    |> list.map(fn(creation) {
+      let value =
+        lumina_messages.AnnounceMe(instance:, alias:, displayname:, creation:)
+      let assert Ok(payload) = lumina_messages.to_bits(value)
+      assert bit_array.byte_size(payload) == 65_294
+      assert lumina_messages.from_bits(payload) == Ok(value)
+      lumina_messages.PoliteMessageSignedBits(
+        actor,
+        lumina_messages.DelegateSigner(hash),
+        payload,
+        signed,
+      )
+    })
+  let assert Ok([first, second]) = lumina_messages.package(expected)
+  assert bit_array.byte_size(first) == 1_047_087
+  assert bit_array.byte_size(second) == 95_197
+  let assert Ok(first) = lumina_messages.unpackage(first)
+  let assert Ok(second) = lumina_messages.unpackage(second)
+  assert list.length(first) == 11
+  assert list.append(first, second) == expected
 }
