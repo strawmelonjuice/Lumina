@@ -46,6 +46,7 @@ pub fn main() -> Nil {
   let assert Ok(target_dir) = simplifile.resolve(repo_root <> "/docs/target")
   let out_dir = target_dir <> "/documentation"
   let assert Ok(src_dir) = simplifile.resolve(repo_root <> "/docs/source")
+  let _ = simplifile.delete(target_dir)
   let _ = simplifile.create_directory_all(build_dir)
   let _ = simplifile.create_directory_all(out_dir)
   let assert Ok(settings_json) = simplifile.resolve(src_dir <> "/settings.json")
@@ -102,10 +103,15 @@ pub fn main() -> Nil {
         let #(attrs, text) = link
         let assert Ok(href) = list.key_find(attrs, "href")
         let href = string.replace(href, "./", "")
-        let assert Ok(module_source) =
-          simplifile.read(build_dir <> "/" <> section <> "/" <> href)
+        let module_html_path = build_dir <> "/" <> section <> "/" <> href
+        let assert Ok(module_source) = simplifile.read(module_html_path)
         let label = module_label(module_source, section, string.concat(text))
-        GleamModule(component: section, href:, label:, doc_html_path:)
+        GleamModule(
+          component: section,
+          href:,
+          label:,
+          doc_html_path: module_html_path,
+        )
       })
     })
   let pages: List(DocPage) =
@@ -648,6 +654,7 @@ fn page(
           [attribute.data("reference-content", "")],
           main
           |> string.remove_prefix("<main>")
+          |> string.remove_prefix("<main class=\"content\">")
           |> string.remove_suffix("</main>")
             <> html.p(
             [
